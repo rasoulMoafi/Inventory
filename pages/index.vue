@@ -1,4 +1,6 @@
 <script setup>
+import { jalaliInClosedRange } from '~/composables/useDailyFactorsReport'
+
 const {
   materials,
   addPurchase,
@@ -168,6 +170,24 @@ function onInventoryDrop(e, toIndex) {
   onInventoryDragEnd()
 }
 
+function materialIndexInInventory(m) {
+  return materials.value.findIndex((x) => x.id === m.id)
+}
+
+function onInventoryDragOverRow(e, m) {
+  if (inventoryDateFilterEnabled.value) return
+  const idx = materialIndexInInventory(m)
+  if (idx === -1) return
+  onInventoryDragOver(e, idx)
+}
+
+function onInventoryDropRow(e, m) {
+  if (inventoryDateFilterEnabled.value) return
+  const idx = materialIndexInInventory(m)
+  if (idx === -1) return
+  onInventoryDrop(e, idx)
+}
+
 function onMaterialRowClick(m, e) {
   if (Date.now() < inventoryRowClickBlockedUntil) return
   if (e.target.closest('[data-drag-handle], input, button, textarea, select, a, label')) return
@@ -175,7 +195,7 @@ function onMaterialRowClick(m, e) {
 }
 
 function rowJalaliDisplay(m) {
-  const l = getLatestLot(m)
+  const l = latestLotForDisplay(m)
   if (!l) return '—'
   return formatJalaliPersian(l.jalaliY, l.jalaliM, l.jalaliD) || '—'
 }
@@ -342,15 +362,21 @@ const totalSellValue = computed(() =>
   materials.value.reduce((sum, m) => sum + lineSellTotal(m), 0)
 )
 
-const materialCount = computed(() => materials.value.length)
+const materialCount = computed(() =>
+  inventoryDateFilterEnabled.value ? displayedMaterials.value.length : materials.value.length
+)
 
 const materialOptions = computed(() =>
   materials.value.map((m) => ({ value: m.id, label: m.name }))
 )
 
-const grandTotalUnits = computed(() =>
-  materials.value.reduce((sum, m) => sum + totalUnits(m), 0)
-)
+const grandTotalUnits = computed(() => {
+  const list = inventoryDateFilterEnabled.value ? displayedMaterials.value : materials.value
+  if (!inventoryDateFilterEnabled.value) {
+    return list.reduce((sum, m) => sum + totalUnits(m), 0)
+  }
+  return list.reduce((sum, m) => sum + addedUnitsInFilterRange(m), 0)
+})
 
 function submitAdd(e) {
   e.preventDefault()
@@ -390,6 +416,133 @@ function submitAdd(e) {
 
 function onNameChange(id, raw) {
   renameMaterial(id, raw)
+}
+
+const inventoryDateFilterEnabled = ref(false)
+const inventoryFilterFrom = reactive({ jy: _today.jy, jm: _today.jm, jd: _today.jd })
+const inventoryFilterTo = reactive({ jy: _today.jy, jm: _today.jm, jd: _today.jd })
+const inventoryFilterDateDialogRef = ref(null)
+const inventoryDatePickTarget = ref(null)
+const inventoryFilterPickDraft = reactive({ jy: _today.jy, jm: _today.jm, jd: _today.jd })
+
+watch(
+  () => [inventoryFilterFrom.jy, inventoryFilterFrom.jm],
+  () => {
+    const max = daysInJalaliMonth(inventoryFilterFrom.jy, inventoryFilterFrom.jm)
+    if (inventoryFilterFrom.jd > max) inventoryFilterFrom.jd = max
+    if (inventoryFilterFrom.jd < 1) inventoryFilterFrom.jd = 1
+  }
+)
+watch(
+  () => [inventoryFilterTo.jy, inventoryFilterTo.jm],
+  () => {
+    const max = daysInJalaliMonth(inventoryFilterTo.jy, inventoryFilterTo.jm)
+    if (inventoryFilterTo.jd > max) inventoryFilterTo.jd = max
+    if (inventoryFilterTo.jd < 1) inventoryFilterTo.jd = 1
+  }
+)
+watch(
+  () => [inventoryFilterPickDraft.jy, inventoryFilterPickDraft.jm],
+  () => {
+    const max = daysInJalaliMonth(inventoryFilterPickDraft.jy, inventoryFilterPickDraft.jm)
+    if (inventoryFilterPickDraft.jd > max) inventoryFilterPickDraft.jd = max
+    if (inventoryFilterPickDraft.jd < 1) inventoryFilterPickDraft.jd = 1
+  }
+)
+
+function formatInventoryFilterRangeLabel() {
+  if (
+    !isJalaliDateValid(inventoryFilterFrom.jy, inventoryFilterFrom.jm, inventoryFilterFrom.jd) ||
+    !isJalaliDateValid(inventoryFilterTo.jy, inventoryFilterTo.jm, inventoryFilterTo.jd)
+  ) {
+    return '—'
+  }
+  const a = formatJalaliPersian(inventoryFilterFrom.jy, inventoryFilterFrom.jm, inventoryFilterFrom.jd)
+  const b = formatJalaliPersian(inventoryFilterTo.jy, inventoryFilterTo.jm, inventoryFilterTo.jd)
+  if (
+    inventoryFilterFrom.jy === inventoryFilterTo.jy &&
+    inventoryFilterFrom.jm === inventoryFilterTo.jm &&
+    inventoryFilterFrom.jd === inventoryFilterTo.jd
+  ) {
+    return a
+  }
+  return `${a} تا ${b}`
+}
+
+const inventoryFilterRangeLabel = computed(() => formatInventoryFilterRangeLabel())
+
+const inventoryDatePickerTitle = computed(() =>
+  inventoryDatePickTarget.value === 'from' ? 'از تاریخ — فیلتر انبار' : 'تا تاریخ — فیلتر انبار'
+)
+
+function lotInInventoryFilterRange(lot) {
+  return jalaliInClosedRange(lot, inventoryFilterFrom, inventoryFilterTo)
+}
+
+function lotsForMaterialDisplay(m) {
+  const lots = sortedLotsNewestFirst(m)
+  if (!inventoryDateFilterEnabled.value) return lots
+  return lots.filter(lotInInventoryFilterRange)
+}
+
+function materialMatchesInventoryDateFilter(m) {
+  if (!inventoryDateFilterEnabled.value) return true
+  return (m.lots ?? []).some(lotInInventoryFilterRange)
+}
+
+const displayedMaterials = computed(() =>
+  inventoryDateFilterEnabled.value ? materials.value.filter(materialMatchesInventoryDateFilter) : materials.value
+)
+
+function latestLotForDisplay(m) {
+  if (!inventoryDateFilterEnabled.value) return getLatestLot(m)
+  return lotsForMaterialDisplay(m)[0] ?? null
+}
+
+function addedUnitsInFilterRange(m) {
+  if (!inventoryDateFilterEnabled.value) return totalUnits(m)
+  return lotsForMaterialDisplay(m).reduce((sum, lot) => {
+    const qty =
+      lot.initialCount != null && lot.initialCount !== ''
+        ? Math.max(0, Number(lot.initialCount) || 0)
+        : Math.max(0, Number(lot.count) || 0)
+    return sum + qty
+  }, 0)
+}
+
+function applyInventoryDateFilter() {
+  if (
+    !isJalaliDateValid(inventoryFilterFrom.jy, inventoryFilterFrom.jm, inventoryFilterFrom.jd) ||
+    !isJalaliDateValid(inventoryFilterTo.jy, inventoryFilterTo.jm, inventoryFilterTo.jd)
+  ) {
+    return
+  }
+  inventoryDateFilterEnabled.value = true
+  expandedMaterialId.value = null
+}
+
+function clearInventoryDateFilter() {
+  inventoryDateFilterEnabled.value = false
+  expandedMaterialId.value = null
+}
+
+function openInventoryFilterDatePick(target) {
+  inventoryDatePickTarget.value = target
+  const s = target === 'from' ? inventoryFilterFrom : inventoryFilterTo
+  inventoryFilterPickDraft.jy = s.jy
+  inventoryFilterPickDraft.jm = s.jm
+  inventoryFilterPickDraft.jd = s.jd
+  inventoryFilterDateDialogRef.value?.showModal()
+}
+
+function onInventoryFilterDatePicked(v) {
+  inventoryFilterPickDraft.jy = v.jy
+  inventoryFilterPickDraft.jm = v.jm
+  inventoryFilterPickDraft.jd = v.jd
+  if (inventoryDatePickTarget.value === 'from') Object.assign(inventoryFilterFrom, v)
+  else Object.assign(inventoryFilterTo, v)
+  inventoryFilterDateDialogRef.value?.close()
+  inventoryDatePickTarget.value = null
 }
 
 </script>
@@ -619,6 +772,38 @@ function onNameChange(id, raw) {
           </div>
         </div>
 
+        <div v-if="materials.length" class="rounded-box border border-base-300 bg-base-200/40 p-3">
+          <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div dir="rtl">
+              <p class="text-sm font-medium">فیلتر بر اساس تاریخ خرید</p>
+              <p class="text-xs text-base-content/60">
+                کالاهایی که در بازهٔ انتخاب‌شده به انبار اضافه شده‌اند.
+                <span v-if="inventoryDateFilterEnabled" class="font-medium text-base-content">
+                  بازه:
+                  <span dir="ltr" lang="fa">{{ inventoryFilterRangeLabel }}</span>
+                </span>
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" class="btn btn-outline btn-sm" @click="openInventoryFilterDatePick('from')">
+                از تاریخ
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" @click="openInventoryFilterDatePick('to')">
+                تا تاریخ
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" @click="applyInventoryDateFilter">اعمال فیلتر</button>
+              <button
+                v-if="inventoryDateFilterEnabled"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="clearInventoryDateFilter"
+              >
+                حذف فیلتر
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div v-if="materials.length" class="alert alert-ghost py-2 text-sm">
           <span
             >روی ردیف کلیک کنید (خارج از فیلدها) تا تاریخچه خرید باز شود. با دستهٔ
@@ -638,6 +823,10 @@ function onNameChange(id, raw) {
             />
           </svg>
           <span>هنوز کالایی نیست. با فرم بالا اولین کالا را اضافه کنید.</span>
+        </div>
+
+        <div v-else-if="inventoryDateFilterEnabled && !displayedMaterials.length" role="status" class="alert alert-warning shadow-sm">
+          <span>در بازهٔ {{ inventoryFilterRangeLabel }} کالایی به انبار اضافه نشده است.</span>
         </div>
 
         <div v-else class="rounded-box border border-base-300">
@@ -677,7 +866,7 @@ function onNameChange(id, raw) {
                 </tr>
               </thead>
               <tbody>
-                <template v-for="(m, idx) in materials" :key="m.id">
+                <template v-for="(m, idx) in displayedMaterials" :key="m.id">
                   <tr
                     class="cursor-pointer transition-colors hover:bg-base-200/40"
                     :class="{
@@ -685,11 +874,12 @@ function onNameChange(id, raw) {
                       'bg-primary/10': dragOverInventoryIndex === idx && dragInventoryMaterialId !== m.id,
                     }"
                     @click="onMaterialRowClick(m, $event)"
-                    @dragover="onInventoryDragOver($event, idx)"
-                    @drop="onInventoryDrop($event, idx)"
+                    @dragover="onInventoryDragOverRow($event, m)"
+                    @drop="onInventoryDropRow($event, m)"
                   >
                     <td class="w-10 text-center align-middle" @click.stop>
                       <span
+                        v-if="!inventoryDateFilterEnabled"
                         data-drag-handle
                         draggable="true"
                         class="inline-flex cursor-grab select-none items-center justify-center rounded px-0.5 text-base-content/40 active:cursor-grabbing hover:bg-base-300/50 hover:text-base-content/70"
@@ -702,6 +892,7 @@ function onNameChange(id, raw) {
                           <path d="M9 4h2v2H9V4zm4 0h2v2h-2V4zM9 9h2v2H9V9zm4 0h2v2h-2V9zM9 14h2v2H9v-2zm4 0h2v2h-2v-2zM9 19h2v2H9v-2zm4 0h2v2h-2v-2z" />
                         </svg>
                       </span>
+                      <span v-else class="inline-block w-5 text-base-content/25" aria-hidden="true">⋮⋮</span>
                     </td>
                     <td class="w-8 text-center text-base-content/50">
                       {{ expandedMaterialId === m.id ? '▼' : '▶' }}
@@ -721,9 +912,13 @@ function onNameChange(id, raw) {
                         step="1"
                         readonly
                         tabindex="-1"
-                        title="جمع واحدها (همه خریدها). تعداد را در تاریخچه بازشده ویرایش کنید."
+                        :title="
+                          inventoryDateFilterEnabled
+                            ? 'تعداد اضافه‌شده در بازهٔ فیلتر'
+                            : 'جمع واحدها (همه خریدها). تعداد را در تاریخچه بازشده ویرایش کنید.'
+                        "
                         class="input input-bordered input-sm inline-block w-24 max-w-full cursor-default bg-base-200/40 text-end tabular-nums"
-                        :value="totalUnits(m)"
+                        :value="addedUnitsInFilterRange(m)"
                       />
                     </td>
                     <td class="text-end" @click.stop>
@@ -735,9 +930,9 @@ function onNameChange(id, raw) {
                         :value="
                           activePriceKey === priceKeyLatest(m.id, 'buyPrice')
                             ? priceDraft
-                            : formatGrouped(getLatestLot(m)?.buyPrice ?? 0)
+                            : formatGrouped(latestLotForDisplay(m)?.buyPrice ?? 0)
                         "
-                        @focus="onTablePriceFocus(priceKeyLatest(m.id, 'buyPrice'), getLatestLot(m)?.buyPrice ?? 0)"
+                        @focus="onTablePriceFocus(priceKeyLatest(m.id, 'buyPrice'), latestLotForDisplay(m)?.buyPrice ?? 0)"
                         @input="onTablePriceInput"
                         @blur="onTablePriceBlur"
                       />
@@ -751,9 +946,9 @@ function onNameChange(id, raw) {
                         :value="
                           activePriceKey === priceKeyLatest(m.id, 'sellPrice')
                             ? priceDraft
-                            : formatGrouped(getLatestLot(m)?.sellPrice ?? 0)
+                            : formatGrouped(latestLotForDisplay(m)?.sellPrice ?? 0)
                         "
-                        @focus="onTablePriceFocus(priceKeyLatest(m.id, 'sellPrice'), getLatestLot(m)?.sellPrice ?? 0)"
+                        @focus="onTablePriceFocus(priceKeyLatest(m.id, 'sellPrice'), latestLotForDisplay(m)?.sellPrice ?? 0)"
                         @input="onTablePriceInput"
                         @blur="onTablePriceBlur"
                       />
@@ -787,7 +982,7 @@ function onNameChange(id, raw) {
                             </thead>
                             <tbody>
                               <tr
-                                v-for="lot in sortedLotsNewestFirst(m)"
+                                v-for="lot in lotsForMaterialDisplay(m)"
                                 :key="lot.id"
                                 :class="lot.count <= 0 ? 'bg-error/10 text-base-content/70' : ''"
                               >
@@ -934,6 +1129,28 @@ function onNameChange(id, raw) {
               compact
               :model-value="{ jy: editForm.jalaliY, jm: editForm.jalaliM, jd: editForm.jalaliD }"
               @update:model-value="onEditLotJalaliPicked"
+            />
+            <div class="modal-action">
+              <form method="dialog">
+                <button type="submit" class="btn">بستن</button>
+              </form>
+            </div>
+          </div>
+          <form method="dialog" class="modal-backdrop">
+            <button type="submit" aria-label="بستن"> </button>
+          </form>
+        </dialog>
+        <dialog ref="inventoryFilterDateDialogRef" class="modal">
+          <div class="modal-box max-w-md">
+            <h3 class="text-lg font-bold" dir="rtl">{{ inventoryDatePickerTitle }}</h3>
+            <JalaliDatePicker
+              compact
+              :model-value="{
+                jy: inventoryFilterPickDraft.jy,
+                jm: inventoryFilterPickDraft.jm,
+                jd: inventoryFilterPickDraft.jd,
+              }"
+              @update:model-value="onInventoryFilterDatePicked"
             />
             <div class="modal-action">
               <form method="dialog">
