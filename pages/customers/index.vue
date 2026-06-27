@@ -217,6 +217,11 @@ const allCustomersDebtTotal = computed(() =>
   customers.value.reduce((sum, c) => sum + customerDebtTotal(c), 0)
 )
 
+const customerEntriesDialogRef = ref(null)
+function openCustomerEntriesDialog() {
+  customerEntriesDialogRef.value?.open()
+}
+
 function submitFactor(e) {
   e.preventDefault()
   saleMessage.value = ''
@@ -516,5 +521,11 @@ function submitFactor(e) {
         </p>
       </div>
     </div>
+
+    <div class="flex justify-center pt-2">
+      <button type="button" class="btn btn-outline btn-wide" @click="openCustomerEntriesDialog">جدول مبالغ</button>
+    </div>
+
+    <CustomerEntriesDialog ref="customerEntriesDialogRef" />
   </div>
 </template>
